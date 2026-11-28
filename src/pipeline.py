@@ -29,14 +29,12 @@ import importlib
 import os
 import pathlib
 import sys
-import types
 from pathlib import Path
 
 import cv2
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from torch import nn
 
 # ---------------------------------------------------------------------------
 # Unpickling compatibility for the published classifier
@@ -52,16 +50,13 @@ for _name in ("function", "resolver", "method", "signature", "dispatcher", "para
         except ImportError:
             pass
 
-import segmentation_models_pytorch as smp
-
 # load_learner unpickles the exported classifier; any class it references at
 # training time (custom head, helpers) must be importable in this namespace.
 from fastai.vision.all import PILImage
-from segmentation_models_pytorch.decoders.unetplusplus.decoder import UnetPlusPlusDecoder
-from segmentation_models_pytorch.encoders import get_encoder
 
 import classification
 import helpers_mc as hpc  # noqa: F401  (required for unpickling the classifier)
+import segmenter_model
 from config import CLASSIFIER_PATH, PATH_BLADES, PATH_RESULTS, SEGMENTER_PATH
 
 # The thesis classifier was trained in a notebook, so its head classes may be
@@ -74,15 +69,11 @@ for _cls in (classification.CBAM, classification.ChannelAttention, classificatio
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-SEG_INPUT = 256  # segmenter native input size (square)
 TTP_THRESHOLD = 0.5  # classifier P(TTP) threshold
-SEG_THRESHOLD = 0.5  # segmenter sigmoid threshold
+SEG_THRESHOLD = segmenter_model.THRESHOLD  # segmenter sigmoid threshold
 MIN_DEFECT_AREA = 200  # minimum connected-component area (panorama pixels)
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-
-_MEAN = torch.tensor([0.485, 0.456, 0.406], device=DEVICE).view(1, 3, 1, 1)
-_STD = torch.tensor([0.229, 0.224, 0.225], device=DEVICE).view(1, 3, 1, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -131,62 +122,14 @@ def classify_fragments(fragments, classifier_path=CLASSIFIER_PATH):
 # ---------------------------------------------------------------------------
 # 3. Segment each TTP fragment
 # ---------------------------------------------------------------------------
-def _patch_convnext_encoder(encoder):
-    """Register the trained stem bridge so the published checkpoint loads cleanly."""
-    encoder.stem_bridge = nn.Sequential(
-        nn.Conv2d(3, 96, kernel_size=3, stride=2, padding=1, bias=True),
-        nn.BatchNorm2d(96),
-        nn.GELU(),
-    )
-    orig_forward = encoder.__class__.forward
-
-    def patched_forward(self, x):
-        feats = list(orig_forward(self, x))
-        feats[1] = self.stem_bridge(x)
-        return feats
-
-    encoder.forward = types.MethodType(patched_forward, encoder)
-    out_channels = list(encoder._out_channels)
-    out_channels[1] = 96
-    encoder._out_channels = out_channels
-    return encoder
-
-
 def load_segmenter(weights_path=SEGMENTER_PATH):
-    """Rebuild the UNet++/ConvNeXt-Small segmenter and load the published weights."""
-    encoder = get_encoder("tu-convnext_small", in_channels=3, depth=5, weights=None)
-    _patch_convnext_encoder(encoder)
-
-    model = smp.UnetPlusPlus(
-        encoder_name="tu-convnext_small", encoder_weights=None,
-        in_channels=3, classes=1, encoder_depth=5,
-        decoder_channels=(256, 128, 64, 32, 16),
-    )
-    model.encoder = encoder
-    model.decoder = UnetPlusPlusDecoder(
-        encoder_channels=encoder.out_channels,
-        decoder_channels=(256, 128, 64, 32, 16),
-        n_blocks=5, center=False, attention_type=None,
-    )
-
-    state = torch.load(weights_path, map_location="cpu", weights_only=False)
-    # Normalise checkpoint keys saved with a doubled ``encoder.encoder.`` prefix.
-    if any(k.startswith("encoder.encoder.") for k in state):
-        state = {k.replace("encoder.encoder.", "encoder.", 1): v for k, v in state.items()}
-    model.load_state_dict(state, strict=True)
-    return model.eval().to(DEVICE)
+    """Load the trained segmenter (see :func:`segmenter_model.load_segmenter`)."""
+    return segmenter_model.load_segmenter(weights_path, DEVICE)
 
 
 def segment_fragment(model, bgr):
-    """Return the TTP probability mask for a fragment at its native resolution."""
-    h, w = bgr.shape[:2]
-    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-    resized = cv2.resize(rgb, (SEG_INPUT, SEG_INPUT), interpolation=cv2.INTER_LINEAR)
-    x = torch.from_numpy(resized).to(DEVICE).float() / 255.0
-    x = (x.permute(2, 0, 1).unsqueeze(0) - _MEAN) / _STD
-    with torch.no_grad():
-        prob = torch.sigmoid(model(x))[0, 0].cpu().numpy()
-    return cv2.resize(prob, (w, h), interpolation=cv2.INTER_LINEAR)
+    """Return the TTP probability mask for a BGR fragment at its native resolution."""
+    return segmenter_model.predict(model, cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
 
 
 def segment_fragments(model, fragments, is_ttp):

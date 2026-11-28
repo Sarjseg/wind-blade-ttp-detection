@@ -5,11 +5,9 @@ Thermal Transition Pattern inside a fragment. It uses the
 ``segmentation_models_pytorch`` (SMP) UNet++ decoder on a timm ConvNeXt-Small
 encoder.
 
-ConvNeXt as exposed by timm reports ``out_channels = [3, 0, 96, 192, 384, 768]``;
-the 0-channel entry at the 1/2-resolution stage breaks the UNet++ decoder, which
-expects a feature map there. :class:`ConvNextEncoderFix` repairs this by adding a
-small learned *stem bridge* that synthesises the missing 96-channel,
-half-resolution feature map directly from the input image.
+The model itself (including the stem bridge that fills ConvNeXt's missing
+half-resolution stage) lives in :mod:`segmenter_model`, which has no fastai
+dependency and can be reused on its own for inference.
 
 Training uses a pure-PyTorch loop (AdamW + OneCycleLR, separate learning rates
 for encoder and decoder) under a composite ``0.3*BCE + 0.7*Tversky`` loss, with
@@ -34,20 +32,16 @@ import polars as pl
 import segmentation_models_pytorch as smp
 import torch
 import torchvision.transforms as T
-from segmentation_models_pytorch.base import SegmentationHead
-from segmentation_models_pytorch.decoders.unetplusplus.decoder import UnetPlusPlusDecoder
-from torch import nn
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import OneCycleLR
 
 import helpers_mc as hpc
 from config import PATH_DATA, PATH_MODELS, PATH_RESULTS
+from segmenter_model import ENCODER_NAME, create_model, load_segmenter
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-ENCODER_NAME = "tu-convnext_small"
-DECODER_CHANNELS = (256, 128, 64, 32, 16)
 BATCH_SIZE = 16
 
 # Composite-loss / training hyper-parameters.
@@ -60,81 +54,6 @@ PATIENCE = 7
 MIN_DELTA = 0.001
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
-
-
-# ---------------------------------------------------------------------------
-# Model
-# ---------------------------------------------------------------------------
-class ConvNextEncoderFix(nn.Module):
-    """Wrap a timm ConvNeXt encoder to fill its missing half-resolution stage.
-
-    A learned stem bridge produces the 96-channel, 1/2-resolution feature map
-    (stage 1) that timm reports as 0 channels, allowing the UNet++ decoder to
-    consume the full feature pyramid.
-    """
-
-    def __init__(self, encoder):
-        super().__init__()
-        self.encoder = encoder
-        self.stage1_channels = encoder.out_channels[2]  # 96 for ConvNeXt-Small
-        self.stem_bridge = nn.Sequential(
-            nn.Conv2d(3, self.stage1_channels, kernel_size=3, stride=2, padding=1),
-            nn.BatchNorm2d(self.stage1_channels),
-            nn.GELU(),
-        )
-        out_channels = list(encoder.out_channels)
-        out_channels[1] = self.stage1_channels
-        self._out_channels = tuple(out_channels)
-
-    @property
-    def out_channels(self):
-        return self._out_channels
-
-    @property
-    def output_stride(self):
-        return self.encoder.output_stride
-
-    @property
-    def _depth(self):
-        return self.encoder._depth
-
-    def forward(self, x):
-        features = self.encoder(x)
-        features[1] = self.stem_bridge(x)  # inject the synthesised stage-1 map
-        return features
-
-
-class UnetPlusPlusConvNeXt(nn.Module):
-    """Explicitly assembled UNet++ to bypass SMP's automatic construction.
-
-    SMP's auto-construction trips over the patched encoder's channel list, so
-    the encoder, decoder and segmentation head are wired together by hand.
-    """
-
-    def __init__(self, encoder, decoder, segmentation_head):
-        super().__init__()
-        self.encoder = encoder
-        self.decoder = decoder
-        self.segmentation_head = segmentation_head
-
-    def forward(self, x):
-        return self.segmentation_head(self.decoder(self.encoder(x)))
-
-
-def create_model(encoder_name: str = ENCODER_NAME, pretrained: bool = True):
-    """Build the patched UNet++ / ConvNeXt-Small segmenter."""
-    encoder_weights = "imagenet" if pretrained else None
-    base_encoder = smp.encoders.get_encoder(encoder_name, in_channels=3, depth=5, weights=encoder_weights)
-    fixed_encoder = ConvNextEncoderFix(base_encoder)
-    decoder = UnetPlusPlusDecoder(
-        encoder_channels=fixed_encoder.out_channels,
-        decoder_channels=DECODER_CHANNELS,
-        n_blocks=5,
-    )
-    seg_head = SegmentationHead(
-        in_channels=DECODER_CHANNELS[-1], out_channels=1, activation=None, kernel_size=3
-    )
-    return UnetPlusPlusConvNeXt(fixed_encoder, decoder, seg_head)
 
 
 # ---------------------------------------------------------------------------
@@ -303,9 +222,7 @@ def evaluate_segmenter(weights_path, path_data: Path = PATH_DATA):
     df_test = pd.concat([dummy, df_test], ignore_index=True)
     dls_test = hpc.load_seg_data_test(df_test, BATCH_SIZE, shuffle=False)
 
-    model = create_model(ENCODER_NAME, pretrained=False).to(DEVICE)
-    model.load_state_dict(torch.load(weights_path, map_location=DEVICE))
-    model.eval()
+    model = load_segmenter(weights_path, DEVICE)
 
     all_preds, all_masks = [], []
     with torch.no_grad():

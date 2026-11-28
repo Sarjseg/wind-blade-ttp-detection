@@ -64,6 +64,22 @@ uv run python src/pipeline.py --blade-dir data/blades/blade_1 \
 
 The [demo notebook](notebooks/demo_pipeline.ipynb) runs the same steps one by one, locally or on Colab.
 
+### Use only the segmenter
+
+`src/segmenter_model.py` holds the segmenter on its own (model, weight loading and inference). It
+depends only on `torch`, `segmentation-models-pytorch`, `numpy` and `opencv`, not on fastai or the
+classifier, so it can be imported alone or copied into another project:
+
+```python
+import cv2
+from segmenter_model import load_segmenter, predict
+
+model = load_segmenter("models/Segmentation_model.pth")
+rgb = cv2.cvtColor(cv2.imread("fragment.png"), cv2.COLOR_BGR2RGB)
+prob = predict(model, rgb)   # (H, W) per-pixel P(TTP), at the fragment's size
+mask = prob >= 0.5
+```
+
 ### Train the models
 
 1. Download [KI-VISIR](https://doi.org/10.5281/zenodo.14170341) into `data/kivisir_dataset/`
@@ -90,6 +106,7 @@ src/
   helpers_mc.py        shared utilities (name kept: the exported classifier refers to it)
   data_preparation.py  KI-VISIR → labelled fragments, masks and turbine-level splits
   classification.py    classifier: training and evaluation
+  segmenter_model.py   segmenter model, loading and inference (no fastai)
   segmentation.py      segmenter: training and evaluation
   pipeline.py          blade-level cascade and filled-rectangle IoU
 notebooks/demo_pipeline.ipynb
