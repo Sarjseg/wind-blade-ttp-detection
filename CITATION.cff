@@ -1,0 +1,38 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Wind-blade TTP detection"
+abstract: >-
+  Deep-learning detection and localisation of the Thermal Transition Pattern (TTP)
+  in infrared thermographic images of wind-turbine blades.
+type: software
+authors:
+  - family-names: "Arjó Segovia"
+    given-names: "Sergi"
+version: 1.0.0
+license: MIT
+repository-code: "https://github.com/Sarjseg/wind-blade-ttp-detection"
+keywords:
+  - deep-learning
+  - wind-energy
+  - thermography
+  - semantic-segmentation
+  - non-destructive-testing
+references:
+  - type: thesis
+    title: "Automatic detection of defects in wind turbine blades using deep learning models"
+    authors:
+      - family-names: "Arjó Segovia"
+        given-names: "Sergi"
+    thesis-type: "Master's thesis"
+    institution:
+      name: "Universitat Oberta de Catalunya and Universitat Rovira i Virgili"
+    year: 2026
+  - type: dataset
+    title: "Infrared thermography of turbulence patterns of operational wind turbine rotor blades supported with high-resolution photography: KI-VISIR Dataset"
+    authors:
+      - family-names: "Chaudhuri"
+        given-names: "Somsubhro"
+      - name: "Federal Institute for Materials Research and Testing (BAM)"
+    doi: "10.5281/zenodo.14170341"
+    license: CC-BY-4.0
+    year: 2024
