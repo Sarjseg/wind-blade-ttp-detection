@@ -11,10 +11,6 @@ single, consistent definition instead of redefining them locally:
 * mask binarisation (:func:`binarize_mask`),
 * the weighted F1 metric (:data:`f1`),
 * a lightweight per-epoch metrics logger (:class:`AdvancedMetricsCallback`).
-
-The module name and public symbols are kept stable because the exported
-classifier ``Learner`` (a pickle) references them by their fully qualified
-name and must be able to resolve them at load time.
 """
 
 import os

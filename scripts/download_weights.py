@@ -3,7 +3,7 @@
 Usage::
 
     python scripts/download_weights.py                 # latest default release
-    python scripts/download_weights.py --tag v1.0.0
+    python scripts/download_weights.py --tag v1.1.0
 """
 
 import argparse
@@ -14,8 +14,8 @@ import urllib.request
 from pathlib import Path
 
 REPO = "Sarjseg/wind-blade-ttp-detection"
-TAG = "v1.0.0"
-FILES = ("Classification_model.pkl", "Segmentation_model.pth")
+TAG = "v1.1.0"
+FILES = ("Classification_model.pth", "Segmentation_model.pth")
 DEST = Path(os.environ.get("TFM_ROOT", Path(__file__).resolve().parents[1])) / "models"
 
 

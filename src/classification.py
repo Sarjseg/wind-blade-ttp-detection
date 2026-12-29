@@ -2,9 +2,13 @@
 
 The classifier decides, for a whole thermogram fragment, whether it contains a
 Thermal Transition Pattern (``TTP``) signature or is ``Normal``. It pairs an
-ImageNet-22k-pretrained ConvNeXt-Base backbone with a custom fastai head whose
-first stage is a Convolutional Block Attention Module reduced to its channel
-branch (:class:`CBAM`), applied while the spatial dimensions are still present.
+ImageNet-22k-pretrained ConvNeXt-Base backbone with a custom head whose first
+stage is a Convolutional Block Attention Module reduced to its channel branch
+(:class:`classifier_model.CBAM`), applied while the spatial dimensions are still
+present.
+
+The head, weight loading and inference live in :mod:`classifier_model`, which has
+no fastai dependency and can be reused on its own.
 
 Training follows a two-phase fine-tuning schedule (frozen backbone, then full
 unfreeze with a lower learning rate) and the model is evaluated with the
@@ -14,15 +18,12 @@ Paths are configured in :mod:`config` (override with ``TFM_ROOT``).
 
 Usage::
 
-    python src/classification.py            # train + export
-    python src/classification.py --evaluate # evaluate the exported model
+    python src/classification.py            # train + save the weights
+    python src/classification.py --evaluate # evaluate the trained model
 """
 
 import argparse
 import os
-import pathlib
-import platform
-from contextlib import contextmanager
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -31,106 +32,28 @@ import pandas as pd
 import seaborn as sns
 import torch
 from fastai.vision.all import (
-    AdaptiveConcatPool2d,
     CrossEntropyLossFlat,
     EarlyStoppingCallback,
-    Flatten,
     SaveModelCallback,
     accuracy,
-    load_learner,
     vision_learner,
 )
 from PIL import Image
 from sklearn.metrics import classification_report, confusion_matrix
-from torch import nn
 
 import helpers_mc as hpc
-from config import PATH_DATA, PATH_MODELS, PATH_RESULTS
+from classifier_model import BACKBONE, CLASSES, THRESHOLD, build_classifier_head, load_classifier, predict
+from config import CLASSIFIER_PATH, PATH_DATA, PATH_MODELS, PATH_RESULTS
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-BACKBONE = "convnext_base.fb_in22k_ft_in1k"
-NUM_FEATURES = 1024  # ConvNeXt-Base feature width
 BATCH_SIZE = 32
-
-
-# ---------------------------------------------------------------------------
-# Attention modules (CBAM, channel branch only)
-# ---------------------------------------------------------------------------
-class ChannelAttention(nn.Module):
-    """Channel attention: shared MLP over average- and max-pooled descriptors."""
-
-    def __init__(self, in_planes, ratio=16):
-        super().__init__()
-        self.avg_pool = nn.AdaptiveAvgPool2d(1)
-        self.max_pool = nn.AdaptiveMaxPool2d(1)
-        self.fc = nn.Sequential(
-            nn.Conv2d(in_planes, in_planes // ratio, 1, bias=False),
-            nn.ReLU(),
-            nn.Conv2d(in_planes // ratio, in_planes, 1, bias=False),
-        )
-        self.sigmoid = nn.Sigmoid()
-
-    def forward(self, x):
-        avg_out = self.fc(self.avg_pool(x))
-        max_out = self.fc(self.max_pool(x))
-        return self.sigmoid(avg_out + max_out)
-
-
-class SpatialAttention(nn.Module):
-    """Spatial attention over channel-wise pooled maps (kept for completeness)."""
-
-    def __init__(self, kernel_size=7):
-        super().__init__()
-        self.conv1 = nn.Conv2d(2, 1, kernel_size, padding=kernel_size // 2, bias=False)
-        self.sigmoid = nn.Sigmoid()
-
-    def forward(self, x):
-        avg_out = torch.mean(x, dim=1, keepdim=True)
-        max_out, _ = torch.max(x, dim=1, keepdim=True)
-        x = torch.cat([avg_out, max_out], dim=1)
-        return self.sigmoid(self.conv1(x))
-
-
-class CBAM(nn.Module):
-    """CBAM block restricted to its channel branch, with a residual connection.
-
-    The spatial branch is omitted: on single-channel thermal textures the
-    channel re-weighting alone gave the best validation behaviour.
-    """
-
-    def __init__(self, in_planes, ratio=16, kernel_size=7):
-        super().__init__()
-        self.ca = ChannelAttention(in_planes, ratio)
-
-    def forward(self, x):
-        return x * self.ca(x) + x  # attention-modulated features + identity
 
 
 # ---------------------------------------------------------------------------
 # Model
 # ---------------------------------------------------------------------------
-def build_classifier_head(num_features: int = NUM_FEATURES) -> nn.Sequential:
-    """Build the custom classification head.
-
-    Channel attention is applied first, while the 2-D feature map is still
-    available, before the usual pool / flatten / bottleneck / classifier stack.
-    """
-    return nn.Sequential(
-        CBAM(num_features),  # 1. attention (spatial map still present)
-        AdaptiveConcatPool2d(),  # 2. avg+max pool -> 2 * num_features
-        Flatten(),
-        nn.BatchNorm1d(num_features * 2),
-        nn.Dropout(0.35),
-        nn.Linear(num_features * 2, 512),  # 3. bottleneck
-        nn.ReLU(inplace=True),
-        nn.BatchNorm1d(512),
-        nn.Dropout(0.5),
-        nn.Linear(512, 2),  # 4. binary classifier
-    )
-
-
 def build_learner(data, backbone: str = BACKBONE):
     """Assemble the fastai ``Learner`` with the custom attention head and metrics."""
     return vision_learner(
@@ -145,26 +68,6 @@ def build_learner(data, backbone: str = BACKBONE):
             EarlyStoppingCallback(monitor="valid_loss", patience=7),
         ],
     )
-
-
-@contextmanager
-def _posix_paths_on_windows():
-    """Let a Learner exported on Linux/Colab (which pickles ``PosixPath``) load on Windows."""
-    if platform.system() != "Windows":
-        yield
-        return
-    posix_path = pathlib.PosixPath
-    pathlib.PosixPath = pathlib.WindowsPath
-    try:
-        yield
-    finally:
-        pathlib.PosixPath = posix_path
-
-
-def load_exported_learner(path, cpu: bool = True):
-    """``fastai.load_learner`` that also works across operating systems."""
-    with _posix_paths_on_windows():
-        return load_learner(path, cpu=cpu)
 
 
 # ---------------------------------------------------------------------------
@@ -186,8 +89,8 @@ def train_classifier(name: str = "Classification_model", path_data: Path = PATH_
 
     Phase 1 trains only the head for a few epochs at a moderate learning rate;
     phase 2 unfreezes the backbone and continues at a much lower rate. The best
-    checkpoint (by validation accuracy) is restored and exported as
-    ``models/<name>.pkl``.
+    checkpoint (by validation accuracy) is restored and its ``state_dict`` saved
+    as ``models/<name>.pth``, ready for :func:`classifier_model.load_classifier`.
     """
     hpc.set_seed()
     df_learning, _ = load_learning_dataframe(path_data)
@@ -205,12 +108,9 @@ def train_classifier(name: str = "Classification_model", path_data: Path = PATH_
     learn.fit_one_cycle(100, lr_max=1e-5)
     learn.load("best_model")
 
-    # Persist weights and a clean inference export (callbacks removed).
+    # Weights only: a pickled Learner (learn.export) is tied to the Python version.
     os.makedirs(PATH_MODELS, exist_ok=True)
-    learn.save(str(PATH_MODELS / name))
-    learn.remove_cbs(hpc.AdvancedMetricsCallback)
-    learn.remove_cbs(EarlyStoppingCallback)
-    learn.export(str(PATH_MODELS / f"{name}.pkl"))
+    torch.save(learn.model.state_dict(), PATH_MODELS / f"{name}.pth")
 
     # Persist the per-epoch metrics gathered by the callback.
     adv_cb = next(cb for cb in learn.cbs if isinstance(cb, hpc.AdvancedMetricsCallback))
@@ -309,31 +209,25 @@ def plot_confusion_matrix(y_true, y_pred, classes=None, figsize=(10, 5),
             "confusion_norm": df_cm_norm, "overall": overall}
 
 
-def evaluate_classifier(export_name: str = "Classification_model.pkl", path_data: Path = PATH_DATA):
-    """Load an exported classifier, predict on the test set and report metrics."""
+def evaluate_classifier(weights_path: Path = CLASSIFIER_PATH, path_data: Path = PATH_DATA):
+    """Load a trained classifier, predict on the test set and report metrics."""
     _, df_test = load_learning_dataframe(path_data)
-    learn = load_exported_learner(PATH_MODELS / export_name, cpu=not torch.cuda.is_available())
-    learn.model.eval()
+    model = load_classifier(weights_path)
 
     predictions = []
     for image_path in df_test["image_path"]:
-        img = Image.open(image_path).resize((224, 224))
-        predictions.append(learn.predict(img)[0])
+        img = Image.open(image_path).resize((224, 224)).convert("RGB")
+        predictions.append(CLASSES[int(predict(model, np.array(img)) >= THRESHOLD)])
     df_test["prediction"] = predictions
 
     return plot_confusion_matrix(df_test["label"], df_test["prediction"])
 
 
 if __name__ == "__main__":
-    # Import ourselves as a module so the exported Learner pickles the custom
-    # head classes as ``classification.CBAM`` (importable later) rather than
-    # ``__main__.CBAM``.
-    import classification
-
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--evaluate", action="store_true", help="evaluate the exported model instead of training")
+    parser.add_argument("--evaluate", action="store_true", help="evaluate the trained model instead of training")
     args = parser.parse_args()
     if args.evaluate:
-        classification.evaluate_classifier()
+        evaluate_classifier()
     else:
-        classification.train_classifier()
+        train_classifier()

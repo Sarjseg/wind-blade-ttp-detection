@@ -6,7 +6,7 @@ masks are stitched into the reconstructed blade panorama and the defects are
 boxed in red. In order:
 
 1. load the fragments of one blade;
-2. classify each whole fragment (Normal / TTP) with the exported classifier;
+2. classify each whole fragment (Normal / TTP) with the trained classifier;
 3. run the segmenter on each TTP fragment, producing a per-fragment mask;
 4. reconstruct the panorama (trim to the bright blade pixels, Reinhard LAB
    colour matching, resize to a common height, feather the seams) while
@@ -25,10 +25,8 @@ Usage::
 """
 
 import argparse
-import importlib
 import os
 import pathlib
-import sys
 from pathlib import Path
 
 import cv2
@@ -36,40 +34,14 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-# ---------------------------------------------------------------------------
-# Unpickling compatibility for the published classifier
-# ---------------------------------------------------------------------------
-# The classifier .pkl was exported when plum-dispatch exposed its submodules as
-# ``plum.<X>``; plum-dispatch >= 2.5 moved them to ``plum._<X>``. Alias them so
-# any pickled ``plum.<X>.<Class>`` reference still resolves.
-for _name in ("function", "resolver", "method", "signature", "dispatcher", "parametric",
-              "type", "alias", "autoreload", "bear", "overload", "promotion", "util"):
-    if f"plum.{_name}" not in sys.modules:
-        try:
-            sys.modules[f"plum.{_name}"] = importlib.import_module(f"plum._{_name}")
-        except ImportError:
-            pass
-
-# load_learner unpickles the exported classifier; any class it references at
-# training time (custom head, helpers) must be importable in this namespace.
-from fastai.vision.all import PILImage
-
-import classification
-import helpers_mc as hpc  # noqa: F401  (required for unpickling the classifier)
+import classifier_model
 import segmenter_model
 from config import CLASSIFIER_PATH, PATH_BLADES, PATH_RESULTS, SEGMENTER_PATH
-
-# The thesis classifier was trained in a notebook, so its head classes may be
-# pickled as ``__main__.<Class>``. Expose them there as well.
-_main = sys.modules["__main__"]
-for _cls in (classification.CBAM, classification.ChannelAttention, classification.SpatialAttention):
-    if not hasattr(_main, _cls.__name__):
-        setattr(_main, _cls.__name__, _cls)
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-TTP_THRESHOLD = 0.5  # classifier P(TTP) threshold
+TTP_THRESHOLD = classifier_model.THRESHOLD  # classifier P(TTP) threshold
 SEG_THRESHOLD = segmenter_model.THRESHOLD  # segmenter sigmoid threshold
 MIN_DEFECT_AREA = 200  # minimum connected-component area (panorama pixels)
 
@@ -102,21 +74,10 @@ def load_fragments(img_dir):
 # 2. Classify each fragment
 # ---------------------------------------------------------------------------
 def classify_fragments(fragments, classifier_path=CLASSIFIER_PATH):
-    """Return per-fragment P(TTP) and the boolean TTP decision.
-
-    Each whole fragment is wrapped as a ``PILImage`` and passed through the
-    classifier's ``test_dl``, which re-applies the exact item/batch transforms
-    used at training (the ``Resize(224)`` and ImageNet normalisation).
-    """
-    learn = classification.load_exported_learner(classifier_path, cpu=(DEVICE == "cpu"))
-    vocab = list(learn.dls.vocab)
-    ttp_idx = vocab.index("TTP")
-
-    items = [PILImage.create(cv2.cvtColor(f, cv2.COLOR_BGR2RGB)) for f in fragments]
-    preds, _ = learn.get_preds(dl=learn.dls.test_dl(items, bs=8))
-    probs = preds[:, ttp_idx].numpy()
-    is_ttp = probs >= TTP_THRESHOLD
-    return probs, is_ttp
+    """Return per-fragment P(TTP) and the boolean TTP decision for BGR fragments."""
+    model = classifier_model.load_classifier(classifier_path, DEVICE)
+    probs = np.array([classifier_model.predict(model, cv2.cvtColor(f, cv2.COLOR_BGR2RGB)) for f in fragments])
+    return probs, probs >= TTP_THRESHOLD
 
 
 # ---------------------------------------------------------------------------

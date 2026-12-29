@@ -4,11 +4,11 @@
 
 | | Classifier | Segmenter |
 |---|---|---|
-| File | `Classification_model.pkl` (fastai `Learner` export) | `Segmentation_model.pth` (PyTorch `state_dict`) |
+| File | `Classification_model.pth` (PyTorch `state_dict`) | `Segmentation_model.pth` (PyTorch `state_dict`) |
 | Architecture | ConvNeXt-Base with a custom head that starts with a channel-attention block | UNet++ decoder on a ConvNeXt-Small encoder, with a learned stem bridge for the half-resolution stage |
-| Input | One RGB thermogram fragment, resized to 224 px, ImageNet normalisation | One RGB thermogram fragment, squashed to 256 × 256, ImageNet normalisation |
+| Input | One RGB thermogram fragment, largest centred square resized to 224 × 224, ImageNet normalisation | One RGB thermogram fragment, squashed to 256 × 256, ImageNet normalisation |
 | Output | P(TTP) over the classes `Normal` / `TTP` | Per-pixel TTP probability, resized back to the fragment's size |
-| Model / inference code | `src/classification.py` | `src/segmenter_model.py` (standalone, no fastai) |
+| Model / inference code | `src/classifier_model.py` (standalone, no fastai) | `src/segmenter_model.py` (standalone, no fastai) |
 | Training code | `src/classification.py` | `src/segmentation.py` |
 
 ![Segmentation model](docs/figures/segmentation_model.png)

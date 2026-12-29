@@ -37,7 +37,7 @@ uv run python scripts/download_weights.py   # trained models → models/
 ```
 
 The trained models are published as assets of the
-[v1.0.0 release](https://github.com/Sarjseg/wind-blade-ttp-detection/releases/tag/v1.0.0).
+[v1.1.0 release](https://github.com/Sarjseg/wind-blade-ttp-detection/releases/tag/v1.1.0).
 For GPU training, first install the [PyTorch build](https://pytorch.org/get-started/locally/) that
 matches your CUDA version.
 
@@ -103,8 +103,9 @@ uv run ruff check .
 ```
 src/
   config.py            paths (root overridable with TFM_ROOT)
-  helpers_mc.py        shared utilities (name kept: the exported classifier refers to it)
+  helpers_mc.py        shared training utilities (fastai)
   data_preparation.py  KI-VISIR → labelled fragments, masks and turbine-level splits
+  classifier_model.py  classifier model, loading and inference (no fastai)
   classification.py    classifier: training and evaluation
   segmenter_model.py   segmenter model, loading and inference (no fastai)
   segmentation.py      segmenter: training and evaluation

@@ -5,9 +5,12 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
+from fastai.vision.learner import create_timm_model
 
 import classification
+import classifier_model
 import pipeline
 import segmenter_model
 
@@ -15,10 +18,37 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 def test_classifier_head_output_shape():
-    head = classification.build_classifier_head().eval()
+    head = classifier_model.build_classifier_head().eval()
     with torch.no_grad():
-        out = head(torch.randn(2, classification.NUM_FEATURES, 7, 7))
+        out = head(torch.randn(2, classifier_model.NUM_FEATURES, 7, 7))
     assert out.shape == (2, 2)
+
+
+def test_classifier_checkpoint_from_training_loads_and_predicts(tmp_path):
+    """Weights of the network fastai trains load strictly into classifier_model and give the same output."""
+    torch.manual_seed(0)
+    trained, _ = create_timm_model(
+        classification.BACKBONE, 2, pretrained=False, custom_head=classifier_model.build_classifier_head()
+    )
+    path = tmp_path / "clf.pth"
+    torch.save(trained.state_dict(), path)
+
+    loaded = classifier_model.load_classifier(path, device="cpu")
+    x = torch.randn(1, 3, 64, 64)
+    with torch.no_grad():
+        assert torch.allclose(trained.eval()(x), loaded(x), atol=1e-5)
+
+    rgb = np.random.default_rng(0).integers(0, 256, (90, 140, 3), dtype=np.uint8)
+    assert 0.0 <= classifier_model.predict(loaded, rgb) <= 1.0
+
+
+def test_classifier_preprocess_crops_the_centre():
+    rgb = np.zeros((100, 300, 3), dtype=np.uint8)
+    rgb[:, 100:200] = 255  # only the centred square is white
+    x = classifier_model.preprocess(rgb)
+    white = (1 - torch.tensor(classifier_model.IMAGENET_MEAN)) / torch.tensor(classifier_model.IMAGENET_STD)
+    assert x.shape == (1, 3, 224, 224)
+    assert torch.allclose(x, white.view(1, 3, 1, 1).expand_as(x), atol=1e-5)
 
 
 def test_segmenter_output_shape():
@@ -28,11 +58,12 @@ def test_segmenter_output_shape():
     assert out.shape == (1, 1, 64, 64)
 
 
-def test_segmenter_is_standalone():
-    """segmenter_model must not pull in fastai or the classifier, so it can be reused on its own."""
+@pytest.mark.parametrize("module", ["classifier_model", "segmenter_model", "pipeline"])
+def test_inference_does_not_need_fastai(module):
+    """Inference must not pull in fastai or the training code."""
     code = (
-        f"import sys; sys.path.insert(0, {str(SRC)!r}); import segmenter_model; "
-        "bad = [m for m in ('fastai', 'classification', 'helpers_mc', 'pipeline') if m in sys.modules]; "
+        f"import sys; sys.path.insert(0, {str(SRC)!r}); import {module}; "
+        "bad = [m for m in ('fastai', 'classification', 'segmentation', 'helpers_mc') if m in sys.modules]; "
         "assert not bad, bad"
     )
     subprocess.run([sys.executable, "-c", code], check=True)

@@ -1,6 +1,6 @@
 [project]
 name = "wind-blade-ttp-detection"
-version = "1.0.0"
+version = "1.1.0"
 description = "Deep-learning detection and localisation of the Thermal Transition Pattern (TTP) in thermographic images of wind-turbine blades."
 readme = "README.md"
 license = "MIT"
@@ -40,7 +40,7 @@ line-length = 120
 src = ["src"]
 
 [tool.ruff.lint.per-file-ignores]
-# helpers_mc keeps fastai's star import: the published classifier pickle resolves names through it.
+# helpers_mc uses fastai's star import.
 "src/helpers_mc.py" = ["F403", "F405"]
 # Notebooks bootstrap sys.path in their first cell before importing the project.
 "*.ipynb" = ["E402"]

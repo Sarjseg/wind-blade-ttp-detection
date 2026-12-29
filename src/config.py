@@ -11,7 +11,7 @@ Expected layout under ``TFM_ROOT``::
       dataset_transformed/    output of data_preparation.py
       blades/<blade_name>/    8 ordered fragments of one blade, for the pipeline
     models/
-      Classification_model.pkl
+      Classification_model.pth
       Segmentation_model.pth
     results/                  metrics CSVs and pipeline outputs
 """
@@ -27,5 +27,5 @@ PATH_BLADES = TFM_ROOT / "data" / "blades"
 PATH_MODELS = TFM_ROOT / "models"
 PATH_RESULTS = TFM_ROOT / "results"
 
-CLASSIFIER_PATH = PATH_MODELS / "Classification_model.pkl"
+CLASSIFIER_PATH = PATH_MODELS / "Classification_model.pth"
 SEGMENTER_PATH = PATH_MODELS / "Segmentation_model.pth"
